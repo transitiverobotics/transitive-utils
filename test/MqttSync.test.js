@@ -1311,7 +1311,7 @@ describe('MqttSync', function() {
       clientB.subscribe('/a/#');
       clientA.mqtt.end(() => {
         clientA.data.update('a', {b: 1});
-        assert(clientA._processing);
+        // assert(clientA._processing);
         clientA.mqtt.reconnect();
         clientA.mqtt.on('connect', () => {
           setTimeout(() => {
@@ -1757,6 +1757,102 @@ describe('MqttSync', function() {
         });
         await inSyncPromise(clientA, clientB);
       });
+    });
+  });
+});
+
+
+/** Test cases regarding offline changes that should still work after connection.
+ * In these test we introduce some artifical delay in connecting to the broker.
+ */
+describe('MqttSync: offline', function() {
+
+  let server;
+  let mqttClientA, mqttClientB;
+  let clientA, clientB;
+  let interval;
+  let aedes;
+
+  beforeEach(function(t, done) {
+    // Start the local mqtt broker
+      aedes = Aedes({
+        authenticate: (client, username, password, callback) => {
+          // delay connection by 3 seconds
+          setTimeout(() => callback(null, true), 1000);
+        },
+        authorizePublish: (client, sub, callback) => {
+          if (sub.topic.endsWith('notAllowed')) {
+            callback('not allowed', false);
+          } else {
+            callback(null, true);
+          }
+        },
+      });
+
+      server = require('net').createServer(aedes.handle);
+      server.listen(port, function () {
+
+        mqttClientA = mqtt.connect(mqttURL);
+        mqttClientB = mqtt.connect(mqttURL);
+
+        clientA = new MqttSync({mqttClient: mqttClientA, ignoreRetain: true});
+        clientB = new MqttSync({mqttClient: mqttClientB, ignoreRetain: true});
+
+        // mqttClientA.on('connect', console.log);
+
+        // Aedes doesn't by itself send these, so we will, like mosquitto does
+        const start = Date.now();
+        interval = setInterval(() => aedes.publish({
+            topic: '$SYS/broker/uptime',
+            payload: String((Date.now() - start)/1e3) + ' seconds'
+          }), HEARTBEAT_MS);
+
+        console.log('\n      ➡️ start:', t.name);
+        done();
+      });
+
+    }, {timeout: 2000});
+
+  afterEach(function(t, done) {
+      clearInterval(interval);
+      mqttClientA?.end();
+      mqttClientB?.end();
+      mqttClientA = null;
+      mqttClientB = null;
+      clientA = null;
+      clientB = null;
+      aedes.close();
+      server && server.listening && server.close(() => done());
+    }, {timeout: 1000});
+
+
+  it('connects', function(t, done) {
+    console.log('test starts: ', Date.now());
+    // clientA.mqtt.once('connect', (args) => {
+    mqttClientA.on('connect', () => {
+      console.log('connected');
+      setTimeout(done, 1); // need to finish this callback before calling `done`
+    });
+  });
+
+  it('does simple sync', function(t, done) {
+    clientA.publish('/a/#');
+    clientB.subscribe('/a/#');
+    clientA.data.update('a', {b: 1});
+    clientA.mqtt.on('connect', () => {
+      inSync(clientA, clientB, done);
+    });
+  });
+
+  it('correctly queues up offline updates', function(t, done) {
+    clientA.publish('/a/#');
+    clientB.subscribe('/a/#');
+    clientA.data.update('/a', {b: 1});
+    clientA.data.update('/a/b', 2);
+    clientA.data.update('/a/c', 3);
+    clientA.data.update('/a/d/e', 4);
+    clientA.mqtt.on('connect', () => {
+      inSync(clientA, clientB, done);
     });
   });
 });

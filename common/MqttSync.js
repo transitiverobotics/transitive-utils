@@ -264,6 +264,9 @@ class MqttSync {
       log.debug('done migrating');
       onReady && this.waitForHeartbeatOnce(onReady);
     });
+
+    // whenever we reconnect, try to process queue right away
+    this.mqtt.on('connect', () => this._processQueue());
   }
 
   /** Reconstruct list of published (retained) topic paths from publishedMessages
@@ -578,7 +581,7 @@ class MqttSync {
     //     }));
 
     if (!this.mqtt.connected) {
-      log.warn('not connected, not publishing', topic);
+      log.info('not connected, queuing change to', topic);
       return false;
     }
 
@@ -615,8 +618,8 @@ class MqttSync {
         this.publishQueue.delete(topic);
         this._processQueue_rec(cb);
       } else {
-        // try again soon
-        setTimeout(() => this._processQueue_rec(cb), 5000);
+        // will try again on reconnect
+        cb();
       }
     } else {
       cb();
